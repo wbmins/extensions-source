@@ -69,7 +69,7 @@ jobs:
           rm -rf ./repo/apk/*
           APK=$(echo src/all/ehentai/build/outputs/apk/release/tachiyomi-all.ehentai*.apk)
           cp "$APK" "./repo/apk/$(basename "${APK/-release/}")"
-          cd repo && pip install protobuf && python ../.github/scripts/merge-repo.py
+          cd repo && python3 -m pip install --break-system-packages protobuf && python3 ../.github/scripts/merge-repo.py
 
       - name: Commit changes
         uses: stefanzweifel/git-auto-commit-action@v6
