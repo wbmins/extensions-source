@@ -155,11 +155,9 @@ abstract class EHentai :
         return SMangaUpdate(updatedManga, updatedChapters)
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> =
-        fetchChapterPages("$baseUrl/${chapter.url}").mapIndexed { i, url -> Page(i, url) }
+    override suspend fun getPageList(chapter: SChapter): List<Page> = fetchChapterPages("$baseUrl/${chapter.url}").mapIndexed { i, url -> Page(i, url) }
 
-    override suspend fun getImageUrl(page: Page): String =
-        imageUrlParse(client.newCall(GET(page.url, headers)).awaitSuccess(), true)
+    override suspend fun getImageUrl(page: Page): String = imageUrlParse(client.newCall(GET(page.url, headers)).awaitSuccess(), true)
 
     /**
      * Recursively fetch chapter pages
@@ -186,8 +184,7 @@ abstract class EHentai :
 
     private fun languageTag(enforceLanguageFilter: Boolean = false): String = if (enforceLanguageFilter || getEnforceLanguagePref()) "language:$ehLang" else ""
 
-    override suspend fun getPopularManga(page: Int): MangasPage =
-        genericMangaParse(client.newCall(popularMangaRequest(page)).awaitSuccess())
+    override suspend fun getPopularManga(page: Int): MangasPage = genericMangaParse(client.newCall(popularMangaRequest(page)).awaitSuccess())
 
     private fun popularMangaRequest(page: Int) = if (isLangNatural()) {
         exGet("$baseUrl/?f_search=${languageTag()}&f_srdd=5&f_sr=on", page)
@@ -260,8 +257,7 @@ abstract class EHentai :
         return exGet(uri.toString(), page)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage =
-        genericMangaParse(client.newCall(latestUpdatesRequest(page)).awaitSuccess())
+    override suspend fun getLatestUpdates(page: Int): MangasPage = genericMangaParse(client.newCall(latestUpdatesRequest(page)).awaitSuccess())
 
     private fun latestUpdatesRequest(page: Int) = exGet(baseUrl, page)
 
