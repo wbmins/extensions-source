@@ -8,7 +8,7 @@ import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.asObservableSuccess
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.Filter.CheckBox
@@ -20,24 +20,26 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
-import eu.kanade.tachiyomi.source.online.HttpSource
-import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.source.KeiSource
+import keiyoushi.source.SMangaUpdate
+import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
+import kotlinx.serialization.json.JsonElement
 import okhttp3.CacheControl
 import okhttp3.CookieJar
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
-import rx.Observable
 import java.net.URLEncoder
 
 @Source
 abstract class EHentai :
-    HttpSource(),
+    KeiSource(),
     ConfigurableSource {
 
     private val ehLang: String
@@ -125,38 +127,48 @@ abstract class EHentai :
         return MangasPage(parsedMangas, hasNextPage)
     }
 
-    override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> = Observable.just(
-        listOf(
-            SChapter.create().apply {
-                url = manga.url
-                name = "Chapter"
-                chapter_number = 1f
-            },
-        ),
-    )
-
-    override fun fetchPageList(chapter: SChapter) = fetchChapterPage(chapter, "$baseUrl/${chapter.url}").map {
-        it.mapIndexed { i, s ->
-            Page(i, s)
+    override suspend fun fetchMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter>,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
+    ): SMangaUpdate {
+        val updatedManga = if (fetchDetails) {
+            mangaDetailsParse(client.newCall(GET("$baseUrl${manga.url}", headers)).awaitSuccess())
+        } else {
+            manga
         }
-    }!!
+
+        // A gallery is a single chapter, so the chapter list never needs its own request.
+        val updatedChapters = if (fetchChapters) {
+            listOf(
+                SChapter.create().apply {
+                    url = manga.url
+                    name = "Chapter"
+                    chapter_number = 1f
+                },
+            )
+        } else {
+            chapters
+        }
+
+        return SMangaUpdate(updatedManga, updatedChapters)
+    }
+
+    override suspend fun getPageList(chapter: SChapter): List<Page> =
+        fetchChapterPages("$baseUrl/${chapter.url}").mapIndexed { i, url -> Page(i, url) }
+
+    override suspend fun getImageUrl(page: Page): String =
+        imageUrlParse(client.newCall(GET(page.url, headers)).awaitSuccess(), true)
 
     /**
      * Recursively fetch chapter pages
      */
-    private fun fetchChapterPage(
-        chapter: SChapter,
-        np: String,
-        pastUrls: List<String> = emptyList(),
-    ): Observable<List<String>> {
-        val urls = ArrayList(pastUrls)
-        return chapterPageCall(np).flatMap {
-            val jsoup = it.asJsoup()
-            urls += parseChapterPage(jsoup)
-            nextPageUrl(jsoup)?.let { string ->
-                fetchChapterPage(chapter, string, urls)
-            } ?: Observable.just(urls)
-        }
+    private suspend fun fetchChapterPages(np: String, pastUrls: List<String> = emptyList()): List<String> {
+        val urls = pastUrls.toMutableList()
+        val jsoup = chapterPageCall(np).asJsoup()
+        urls += parseChapterPage(jsoup)
+        return nextPageUrl(jsoup)?.let { fetchChapterPages(it, urls) } ?: urls
     }
 
     private fun parseChapterPage(response: Element) = with(response) {
@@ -165,7 +177,7 @@ abstract class EHentai :
         }
     }
 
-    private fun chapterPageCall(np: String) = client.newCall(chapterPageRequest(np)).asObservableSuccess()
+    private suspend fun chapterPageCall(np: String) = client.newCall(chapterPageRequest(np)).awaitSuccess()
     private fun chapterPageRequest(np: String) = exGet(np, null, headers)
 
     private fun nextPageUrl(element: Element) = element.select("a[onclick=return false]").last()?.let {
@@ -174,13 +186,32 @@ abstract class EHentai :
 
     private fun languageTag(enforceLanguageFilter: Boolean = false): String = if (enforceLanguageFilter || getEnforceLanguagePref()) "language:$ehLang" else ""
 
-    override fun popularMangaRequest(page: Int) = if (isLangNatural()) {
+    override suspend fun getPopularManga(page: Int): MangasPage =
+        genericMangaParse(client.newCall(popularMangaRequest(page)).awaitSuccess())
+
+    private fun popularMangaRequest(page: Int) = if (isLangNatural()) {
         exGet("$baseUrl/?f_search=${languageTag()}&f_srdd=5&f_sr=on", page)
     } else {
         latestUpdatesRequest(page)
     }
 
-    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        if (query.startsWith(PREFIX_ID_SEARCH)) {
+            val id = query.removePrefix(PREFIX_ID_SEARCH)
+            return MangasPage(listOf(fetchMangaById(id)), false)
+        }
+
+        return genericMangaParse(client.newCall(searchMangaRequest(page, query, filters)).awaitSuccess())
+    }
+
+    override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
+        val segments = url.pathSegments
+        if (segments.size < 3 || segments[0] != "g") return null
+
+        return fetchMangaById("${segments[1]}/${segments[2]}")
+    }
+
+    private fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val enforceLanguageFilter = filters.find { it is EnforceLanguageFilter }?.state == true
         val uri = Uri.parse("$baseUrl$QUERY_PREFIX").buildUpon()
         var modifiedQuery = when {
@@ -229,11 +260,10 @@ abstract class EHentai :
         return exGet(uri.toString(), page)
     }
 
-    override fun latestUpdatesRequest(page: Int) = exGet(baseUrl, page)
+    override suspend fun getLatestUpdates(page: Int): MangasPage =
+        genericMangaParse(client.newCall(latestUpdatesRequest(page)).awaitSuccess())
 
-    override fun popularMangaParse(response: Response) = genericMangaParse(response)
-    override fun searchMangaParse(response: Response) = genericMangaParse(response)
-    override fun latestUpdatesParse(response: Response) = genericMangaParse(response)
+    private fun latestUpdatesRequest(page: Int) = exGet(baseUrl, page)
 
     private fun exGet(url: String, page: Int? = null, additionalHeaders: Headers? = null, cache: Boolean = true): Request {
         // pages no longer exist, if app attempts to go to the first page after a request, do not include the page append
@@ -265,7 +295,7 @@ abstract class EHentai :
      * Parse gallery page to metadata model
      */
     @SuppressLint("DefaultLocale")
-    override fun mangaDetailsParse(response: Response) = with(response.asJsoup()) {
+    private fun mangaDetailsParse(response: Response) = with(response.asJsoup()) {
         with(ExGalleryMetadata()) {
             url = response.request.url.encodedPath
             title = select("#gn").text().nullIfBlank()?.trim()
@@ -353,36 +383,11 @@ abstract class EHentai :
         }
     }
 
-    private fun searchMangaByIdRequest(id: String) = GET("$baseUrl/g/$id", headers)
-
-    private fun searchMangaByIdParse(response: Response, id: String): MangasPage {
-        val details = mangaDetailsParse(response)
+    private suspend fun fetchMangaById(id: String): SManga {
+        val details = mangaDetailsParse(client.newCall(GET("$baseUrl/g/$id", headers)).awaitSuccess())
         details.url = "/g/$id/"
-        return MangasPage(listOf(details), false)
+        return details
     }
-
-    override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> {
-        val galleryId = when {
-            query.startsWith(PREFIX_ID_SEARCH) -> query.removePrefix(PREFIX_ID_SEARCH)
-            // Deeplinks arrive as the full gallery URL
-            else -> query.toHttpUrlOrNull()?.let { url ->
-                url.pathSegments.takeIf { it.size >= 3 && it[0] == "g" }?.let { "${it[1]}/${it[2]}" }
-            }
-        }
-        return if (galleryId != null) {
-            client.newCall(searchMangaByIdRequest(galleryId))
-                .asObservableSuccess()
-                .map { response -> searchMangaByIdParse(response, galleryId) }
-        } else {
-            super.fetchSearchManga(page, query, filters)
-        }
-    }
-
-    override fun chapterListParse(response: Response) = throw UnsupportedOperationException()
-
-    override fun pageListParse(response: Response) = throw UnsupportedOperationException()
-
-    override fun imageUrlParse(response: Response): String = imageUrlParse(response, true)
 
     private fun imageUrlParse(response: Response, isGetBakImageUrl: Boolean): String {
         val doc = response.asJsoup()
@@ -442,7 +447,7 @@ abstract class EHentai :
     }
 
     // Headers
-    override fun headersBuilder() = super.headersBuilder().add("Cookie", cookiesHeader)
+    override fun Headers.Builder.configureHeaders() = add("Cookie", cookiesHeader)
 
     private fun buildSettings(settings: List<String?>) = settings.filterNotNull().joinToString(separator = "-")
 
@@ -456,7 +461,7 @@ abstract class EHentai :
         .appendQueryParameter(param, value)
         .toString()
 
-    override val client = network.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient() = this
         .cookieJar(CookieJar.NO_COOKIES)
         .addInterceptor { chain ->
             val request = chain.request()
@@ -486,10 +491,10 @@ abstract class EHentai :
                 .build()
 
             chain.proceed(newReq)
-        }.build()
+        }
 
     // Filters
-    override fun getFilterList() = FilterList(
+    override fun getFilterList(data: JsonElement?) = FilterList(
         EnforceLanguageFilter(getEnforceLanguagePref()),
         Favorites(),
         Watched(),

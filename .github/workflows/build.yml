@@ -35,7 +35,7 @@ jobs:
       - name: Set release version
         run: |
           VC=$((10#$(date +%V)))
-          LV_MINOR=$(($(date +%Y) - 2026 + 4))
+          LV_MINOR=$(($(date +%Y) - 2026 + 6))
           sed -Ei \
             -e "s/versionCode[[:space:]]*=[[:space:]]*.*/versionCode = $VC/" \
             -e "s/libVersion[[:space:]]*=[[:space:]]*\"[0-9]+\.[0-9]+\"/libVersion = \"1.$LV_MINOR\"/" \
