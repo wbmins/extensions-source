@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "E-Hentai"
-    versionCode = 51
+    versionCode = 52
     contentWarning = ContentWarning.NSFW
     libVersion = "1.6"
 
